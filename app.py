@@ -43,8 +43,14 @@ DEMO = os.environ.get("DEMO", "") == "1"
 TOSHIBA_USER = os.environ.get("TOSHIBA_USER", "")
 TOSHIBA_PASS = os.environ.get("TOSHIBA_PASS", "")
 APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
-# Uten SESSION_SECRET blir alle logget ut hver gang serveren starter på nytt.
-SESSION_SECRET = (os.environ.get("SESSION_SECRET") or secrets.token_hex(32)).encode()
+# Uten SESSION_SECRET utledes nøkkelen fra passordene, så innloggingen overlever omstart
+# og alle logges ut når et passord byttes.
+SESSION_SECRET = (
+    os.environ.get("SESSION_SECRET", "").encode()
+    or hashlib.sha256(f"vp-session\0{APP_PASSWORD}\0{TOSHIBA_PASS}".encode()).digest()
+    if APP_PASSWORD
+    else secrets.token_bytes(32)
+)
 
 COOKIE = "vp_session"
 SESSION_DAYS = 90
@@ -149,6 +155,7 @@ class Hub:
         self.manager: ToshibaAcDeviceManager | None = None
         self.devices: dict[str, ToshibaAcDevice] = {}
         self.error: str | None = None
+        self.connecting = False
         self.task: asyncio.Task[None] | None = None
 
     async def start(self) -> None:
@@ -161,6 +168,7 @@ class Hub:
             self.error = "TOSHIBA_USER og TOSHIBA_PASS er ikke satt på serveren."
             log.error(self.error)
             return
+        self.connecting = True
         self.task = asyncio.create_task(self._connect_loop())
 
     async def _connect_loop(self) -> None:
@@ -172,6 +180,7 @@ class Hub:
                 devices = await self.manager.get_devices()
                 self.devices = {d.ac_unique_id: d for d in devices}
                 self.error = None if devices else "Fant ingen varmepumper på Toshiba-kontoen."
+                self.connecting = False
                 log.info("Koblet til Toshiba, %d enhet(er)", len(devices))
                 return
             except asyncio.CancelledError:
@@ -300,7 +309,7 @@ def build_command(device: ToshibaAcDevice, body: dict[str, t.Any]) -> ToshibaAcF
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> t.AsyncIterator[None]:
     if not DEMO and not APP_PASSWORD:
-        raise RuntimeError("APP_PASSWORD må settes (eller DEMO=1 for demomodus).")
+        log.error("APP_PASSWORD er ikke satt – ingen kan logge inn før den er lagt inn.")
     await hub.start()
     yield
     await hub.stop()
@@ -313,6 +322,8 @@ app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None
 async def login(request: Request) -> Response:
     if throttle.locked():
         raise HTTPException(429, "For mange forsøk. Prøv igjen om noen minutter.")
+    if not DEMO and not APP_PASSWORD:
+        raise HTTPException(503, "Appen er ikke satt opp ennå: APP_PASSWORD mangler på serveren.")
     body = await request.json()
     password = str(body.get("password", ""))
     expected = APP_PASSWORD if APP_PASSWORD else "demo"
@@ -346,6 +357,7 @@ async def state(request: Request) -> dict[str, t.Any]:
     return {
         "demo": DEMO,
         "error": hub.error,
+        "connecting": hub.connecting,
         "devices": [serialize(d) for d in hub.devices.values()],
     }
 

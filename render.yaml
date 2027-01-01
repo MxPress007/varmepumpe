@@ -3,6 +3,7 @@ services:
     name: varmepumpe
     runtime: docker
     plan: free
+    region: frankfurt
     healthCheckPath: /healthz
     envVars:
       - key: TOSHIBA_USER
@@ -11,5 +12,3 @@ services:
         sync: false
       - key: APP_PASSWORD
         sync: false
-      - key: SESSION_SECRET
-        generateValue: true

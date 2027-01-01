@@ -129,6 +129,7 @@
     </header>
 
     <div class="banner info" id="demo" hidden>Demomodus – ingen ekte varmepumpe styres.</div>
+    <div class="banner info" id="connecting" hidden>Kobler til varmepumpen …</div>
     <div class="banner" id="error" role="alert" hidden></div>
 
     <div id="controls" hidden>
@@ -336,6 +337,7 @@ async function poll() {
     devices = data.devices;
     $("app").hidden = false;
     $("demo").hidden = !data.demo;
+    $("connecting").hidden = !(data.connecting && !data.error);
     if (data.error) { $("error").textContent = data.error; $("error").hidden = false; }
     else if (!$("error").dataset.sticky) $("error").hidden = true;
     lastOk = new Date();
@@ -345,7 +347,7 @@ async function poll() {
     if (err.message === "Ikke innlogget") return;
     $("foot").textContent = "Ingen kontakt med serveren – prøver igjen …";
   }
-  if (!document.hidden) schedule(Object.keys(pending).length ? 1000 : 5000);
+  if (!document.hidden) schedule(Object.keys(pending).length || !devices.length ? 1500 : 5000);
 }
 
 document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
