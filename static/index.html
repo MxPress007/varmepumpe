@@ -1,0 +1,355 @@
+<!doctype html>
+<html lang="nb">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#11151c">
+<meta name="apple-mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-status-bar-style" content="black-translucent">
+<meta name="apple-mobile-web-app-title" content="Varmepumpe">
+<link rel="manifest" href="/manifest.webmanifest">
+<link rel="icon" href="/icon.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/icon-192.png">
+<title>Varmepumpe</title>
+<style>
+  :root {
+    --bg: #11151c;
+    --card: #1a202b;
+    --card-2: #232b39;
+    --line: #2e384a;
+    --text: #eef2f7;
+    --muted: #93a0b4;
+    --accent: #ff8a3d;
+    --accent-ink: #1b1005;
+    --danger: #ff6b6b;
+    --radius: 18px;
+  }
+  body[data-mode="COOL"] { --accent: #4fb6ff; --accent-ink: #04131f; }
+  body[data-mode="DRY"]  { --accent: #58d6c3; --accent-ink: #03201b; }
+  body[data-mode="FAN"]  { --accent: #b9c4d6; --accent-ink: #10151d; }
+  body[data-mode="AUTO"] { --accent: #c79bff; --accent-ink: #160a26; }
+  body[data-power="OFF"] { --accent: #5d6a7e; --accent-ink: #eef2f7; }
+
+  * { box-sizing: border-box; -webkit-tap-highlight-color: transparent; }
+  html, body { margin: 0; background: var(--bg); color: var(--text); }
+  body {
+    font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    padding: env(safe-area-inset-top) 16px calc(24px + env(safe-area-inset-bottom));
+    min-height: 100dvh;
+  }
+  main { max-width: 460px; margin: 0 auto; }
+  button { font: inherit; color: inherit; cursor: pointer; border: 0; background: none; }
+  [hidden] { display: none !important; }
+
+  header { display: flex; align-items: center; gap: 10px; padding: 18px 2px 14px; }
+  header h1 { font-size: 20px; margin: 0; flex: 1; font-weight: 650; letter-spacing: -.01em; }
+  header select {
+    flex: 1; font: inherit; font-size: 20px; font-weight: 650; color: var(--text);
+    background: transparent; border: 0; padding: 0; min-width: 0;
+  }
+  .ghost { color: var(--muted); font-size: 14px; padding: 8px 10px; border-radius: 10px; }
+  .ghost:active { background: var(--card); }
+
+  .banner {
+    background: #3a1f23; border: 1px solid #6b2f36; color: #ffd5d5;
+    padding: 12px 14px; border-radius: 14px; margin-bottom: 12px; font-size: 14px;
+  }
+  .banner.info { background: #1f2c3a; border-color: #2f4a6b; color: #d5e8ff; }
+
+  .card { background: var(--card); border-radius: var(--radius); padding: 18px; margin-bottom: 12px; }
+  .card h2 {
+    font-size: 12px; font-weight: 600; color: var(--muted); margin: 0 0 12px;
+    text-transform: uppercase; letter-spacing: .08em;
+  }
+
+  .hero { text-align: center; padding: 22px 18px 18px; }
+  .dial { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
+  .step {
+    width: 64px; height: 64px; border-radius: 50%; background: var(--card-2);
+    font-size: 32px; line-height: 1; display: grid; place-items: center; flex: none;
+  }
+  .step:active { background: var(--line); }
+  .step:disabled { opacity: .35; }
+  .temp { font-size: 84px; font-weight: 300; letter-spacing: -.04em; line-height: 1; font-variant-numeric: tabular-nums; }
+  .temp sup { font-size: 28px; font-weight: 400; color: var(--muted); letter-spacing: 0; margin-left: 2px; vertical-align: top; position: relative; top: 10px; }
+  .temp-label { color: var(--muted); font-size: 13px; margin-top: 6px; }
+  body[data-power="OFF"] .temp { color: var(--muted); }
+
+  .readings { display: flex; gap: 10px; margin-top: 18px; }
+  .reading { flex: 1; background: var(--card-2); border-radius: 14px; padding: 10px; }
+  .reading b { display: block; font-size: 20px; font-weight: 600; font-variant-numeric: tabular-nums; }
+  .reading span { font-size: 12px; color: var(--muted); }
+
+  .power {
+    width: 100%; margin-top: 16px; padding: 16px; border-radius: 14px;
+    background: var(--accent); color: var(--accent-ink); font-weight: 700; font-size: 17px;
+    transition: background .2s;
+  }
+  .power:active { filter: brightness(.9); }
+
+  .chips { display: grid; grid-template-columns: repeat(auto-fit, minmax(84px, 1fr)); gap: 8px; }
+  .chip {
+    padding: 12px 8px; border-radius: 12px; background: var(--card-2); font-size: 14px;
+    font-weight: 550; text-align: center; min-height: 46px; border: 1.5px solid transparent;
+  }
+  .chip[aria-pressed="true"] { background: color-mix(in srgb, var(--accent) 18%, var(--card-2)); border-color: var(--accent); color: var(--text); }
+  .chip:active { background: var(--line); }
+  .hint { color: var(--muted); font-size: 13px; margin: 10px 0 0; }
+
+  footer { color: var(--muted); font-size: 12px; text-align: center; padding: 8px 0 0; }
+  .pending footer::before { content: "Sender … "; }
+
+  .login { max-width: 340px; margin: 18vh auto 0; text-align: center; }
+  .login h1 { font-size: 26px; margin: 0 0 6px; }
+  .login p { color: var(--muted); margin: 0 0 22px; }
+  .login input {
+    width: 100%; padding: 15px; border-radius: 14px; border: 1.5px solid var(--line);
+    background: var(--card); color: var(--text); font: inherit; font-size: 17px; margin-bottom: 10px;
+  }
+  .login input:focus { outline: none; border-color: var(--accent); }
+  .login .power { margin-top: 0; }
+  .login .err { color: var(--danger); min-height: 22px; font-size: 14px; margin-top: 10px; }
+</style>
+</head>
+<body data-mode="HEAT" data-power="ON">
+<main>
+  <form class="login" id="login" hidden>
+    <h1>Varmepumpe</h1>
+    <p>Skriv inn passordet for å styre varmepumpen.</p>
+    <input id="password" type="password" autocomplete="current-password" placeholder="Passord" aria-label="Passord" required>
+    <button class="power" type="submit">Logg inn</button>
+    <div class="err" id="login-err" role="alert"></div>
+  </form>
+
+  <div id="app" hidden>
+    <header>
+      <h1 id="name">Varmepumpe</h1>
+      <select id="picker" aria-label="Velg varmepumpe" hidden></select>
+      <button class="ghost" id="logout">Logg ut</button>
+    </header>
+
+    <div class="banner info" id="demo" hidden>Demomodus – ingen ekte varmepumpe styres.</div>
+    <div class="banner" id="error" role="alert" hidden></div>
+
+    <div id="controls" hidden>
+      <section class="card hero">
+        <div class="dial">
+          <button class="step" id="down" aria-label="Senk temperaturen">−</button>
+          <div>
+            <div class="temp"><span id="temp">–</span><sup>°C</sup></div>
+            <div class="temp-label" id="temp-label">Ønsket temperatur</div>
+          </div>
+          <button class="step" id="up" aria-label="Øk temperaturen">+</button>
+        </div>
+        <div class="readings">
+          <div class="reading"><b id="indoor">–</b><span>Inne</span></div>
+          <div class="reading"><b id="outdoor">–</b><span>Ute</span></div>
+          <div class="reading" id="energy-box" hidden><b id="energy">–</b><span>Forbruk</span></div>
+        </div>
+        <button class="power" id="power">Slå av</button>
+      </section>
+
+      <section class="card" data-group="mode"><h2>Modus</h2><div class="chips"></div></section>
+      <section class="card" data-group="fan"><h2>Viftehastighet</h2><div class="chips"></div></section>
+      <section class="card" data-group="swing"><h2>Luftretning</h2><div class="chips"></div></section>
+      <section class="card" data-group="merit_a"><h2>Spesialmodus</h2><div class="chips"></div>
+        <p class="hint" id="hint-8c" hidden>Vedlikeholdsvarme holder 5–13 °C – fin når du er bortreist.</p></section>
+      <section class="card" data-group="merit_b"><h2>Peisfunksjon</h2><div class="chips"></div></section>
+      <section class="card" data-group="power_selection"><h2>Maks effekt</h2><div class="chips"></div></section>
+    </div>
+
+    <footer id="foot"></footer>
+  </div>
+</main>
+
+<script>
+const LABELS = {
+  mode: { AUTO: "Auto", HEAT: "Varme", COOL: "Kjøling", DRY: "Avfukting", FAN: "Vifte" },
+  fan: { AUTO: "Auto", QUIET: "Stille", LOW: "1", MEDIUM_LOW: "2", MEDIUM: "3", MEDIUM_HIGH: "4", HIGH: "5" },
+  swing: {
+    OFF: "Av", SWING_VERTICAL: "Opp/ned", SWING_HORIZONTAL: "Sideveis", SWING_VERTICAL_AND_HORIZONTAL: "Begge",
+    FIXED_1: "Pos. 1", FIXED_2: "Pos. 2", FIXED_3: "Pos. 3", FIXED_4: "Pos. 4", FIXED_5: "Pos. 5",
+    HADA_CARE_FLOW: "Indirekte",
+  },
+  merit_a: {
+    OFF: "Normal", HIGH_POWER: "Hi-Power", ECO: "Eco", HEATING_8C: "8 °C vedlikehold", SLEEP_CARE: "Natt",
+    FLOOR: "Gulv", COMFORT: "Komfort", CDU_SILENT_1: "Stille utedel 1", CDU_SILENT_2: "Stille utedel 2",
+  },
+  merit_b: { OFF: "Av", FIREPLACE_1: "Peis 1", FIREPLACE_2: "Peis 2" },
+  power_selection: { POWER_50: "50 %", POWER_75: "75 %", POWER_100: "100 %" },
+};
+const ORDER = { mode: ["HEAT", "COOL", "AUTO", "DRY", "FAN"] };
+const GROUPS = ["mode", "fan", "swing", "merit_a", "merit_b", "power_selection"];
+const PENDING_MS = 10000;
+
+const $ = (id) => document.getElementById(id);
+let devices = [];
+let currentId = localStorage.getItem("vp_device");
+let pending = {};          // felt -> { value, until } : valg som er sendt, men ikke bekreftet ennå
+let tempTimer = null;
+let pollTimer = null;
+let lastOk = null;
+
+async function api(path, body) {
+  const res = await fetch(path, body === undefined ? {} : {
+    method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify(body),
+  });
+  if (res.status === 401 && path !== "/api/login") { showLogin(); throw new Error("Ikke innlogget"); }
+  const data = await res.json().catch(() => ({}));
+  if (!res.ok) throw new Error(data.detail || `Feil ${res.status}`);
+  return data;
+}
+
+function showLogin() {
+  clearTimeout(pollTimer);
+  $("app").hidden = true;
+  $("login").hidden = false;
+  $("password").focus();
+}
+
+$("login").addEventListener("submit", async (e) => {
+  e.preventDefault();
+  $("login-err").textContent = "";
+  try {
+    await api("/api/login", { password: $("password").value });
+    $("password").value = "";
+    $("login").hidden = true;
+    poll();
+  } catch (err) { $("login-err").textContent = err.message; }
+});
+
+$("logout").addEventListener("click", async () => { await api("/api/logout", {}); showLogin(); });
+
+function current() { return devices.find((d) => d.id === currentId) || devices[0]; }
+
+// Verdien brukeren nettopp valgte vises til varmepumpen bekrefter (eller det har gått for lang tid).
+function shown(device, field) {
+  const p = pending[field];
+  if (!p) return device[field];
+  if (device[field] === p.value || Date.now() > p.until) { delete pending[field]; return device[field]; }
+  return p.value;
+}
+
+function deg(v) { return v === null || v === undefined ? "–" : `${v}°`; }
+
+function render() {
+  const device = current();
+  $("controls").hidden = !device;
+  if (!device) return;
+
+  const single = devices.length < 2;
+  $("name").hidden = !single;
+  $("picker").hidden = single;
+  $("name").textContent = device.name;
+  if (!single) {
+    $("picker").replaceChildren(...devices.map((d) => {
+      const o = new Option(d.name, d.id); o.selected = d.id === device.id; return o;
+    }));
+  }
+
+  const power = shown(device, "power");
+  const mode = shown(device, "mode");
+  const temp = shown(device, "temperature");
+  const on = power === "ON";
+  document.body.dataset.power = power || "OFF";
+  document.body.dataset.mode = mode || "HEAT";
+  document.title = on && temp != null ? `${temp}° · ${device.name}` : device.name;
+
+  $("temp").textContent = temp ?? "–";
+  $("temp-label").textContent = on ? "Ønsket temperatur" : "Avslått";
+  $("down").disabled = temp == null || temp <= device.temp_min;
+  $("up").disabled = temp == null || temp >= device.temp_max;
+  $("indoor").textContent = deg(device.indoor);
+  $("outdoor").textContent = deg(device.outdoor);
+  $("energy-box").hidden = device.energy_wh == null;
+  if (device.energy_wh != null) $("energy").textContent = `${(device.energy_wh / 1000).toFixed(1)} kWh`;
+  $("power").textContent = on ? "Slå av" : "Slå på";
+
+  for (const group of GROUPS) {
+    const section = document.querySelector(`[data-group="${group}"]`);
+    let options = device.supported[group] || [];
+    if (ORDER[group]) options = ORDER[group].filter((o) => options.includes(o));
+    // En gruppe med bare «Av» gir ingen mening å vise.
+    section.hidden = options.length < 2;
+    const active = shown(device, group);
+    section.querySelector(".chips").replaceChildren(...options.map((value) => {
+      const b = document.createElement("button");
+      b.className = "chip";
+      b.textContent = LABELS[group][value] || value;
+      b.setAttribute("aria-pressed", String(value === active));
+      b.addEventListener("click", () => send({ [group]: value }));
+      return b;
+    }));
+  }
+  $("hint-8c").hidden = !(device.supported.merit_a || []).includes("HEATING_8C");
+  // Til slutt: shown() over har ryddet bort valg som er bekreftet.
+  document.body.classList.toggle("pending", Object.keys(pending).length > 0);
+}
+
+async function send(changes) {
+  const device = current();
+  if (!device) return;
+  for (const [k, v] of Object.entries(changes)) pending[k] = { value: v, until: Date.now() + PENDING_MS };
+  render();
+  try {
+    await api(`/api/devices/${encodeURIComponent(device.id)}`, changes);
+    $("error").hidden = true;
+  } catch (err) {
+    for (const k of Object.keys(changes)) delete pending[k];
+    $("error").textContent = err.message;
+    $("error").hidden = false;
+    render();
+  }
+  schedule(800);
+}
+
+function stepTemp(delta) {
+  const device = current();
+  const now = shown(device, "temperature");
+  if (now == null) return;
+  const next = Math.min(device.temp_max, Math.max(device.temp_min, now + delta));
+  if (next === now) return;
+  pending.temperature = { value: next, until: Date.now() + PENDING_MS };
+  render();
+  // Vent til brukeren er ferdig med å trykke, så varmepumpen bare får ett pip.
+  clearTimeout(tempTimer);
+  tempTimer = setTimeout(() => send({ temperature: next }), 700);
+}
+$("down").addEventListener("click", () => stepTemp(-1));
+$("up").addEventListener("click", () => stepTemp(+1));
+$("power").addEventListener("click", () => {
+  const device = current();
+  send({ power: shown(device, "power") === "ON" ? "OFF" : "ON" });
+});
+$("picker").addEventListener("change", (e) => {
+  currentId = e.target.value;
+  localStorage.setItem("vp_device", currentId);
+  pending = {};
+  render();
+});
+
+function schedule(ms) { clearTimeout(pollTimer); pollTimer = setTimeout(poll, ms); }
+
+async function poll() {
+  try {
+    const data = await api("/api/state");
+    devices = data.devices;
+    $("app").hidden = false;
+    $("demo").hidden = !data.demo;
+    if (data.error) { $("error").textContent = data.error; $("error").hidden = false; }
+    else if (!$("error").dataset.sticky) $("error").hidden = true;
+    lastOk = new Date();
+    $("foot").textContent = `Oppdatert ${lastOk.toLocaleTimeString("nb-NO", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`;
+    render();
+  } catch (err) {
+    if (err.message === "Ikke innlogget") return;
+    $("foot").textContent = "Ingen kontakt med serveren – prøver igjen …";
+  }
+  if (!document.hidden) schedule(Object.keys(pending).length ? 1000 : 5000);
+}
+
+document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });
+poll();
+</script>
+</body>
+</html>
