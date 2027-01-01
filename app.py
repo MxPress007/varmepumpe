@@ -1,23 +1,24 @@
 """Varmepumpe – liten webapp for å styre Toshiba varmepumper over internett.
 
 Snakker med Toshibas skytjeneste (samme som appen «Toshiba Home AC Control»)
-via biblioteket toshiba-ac. Konfigureres med miljøvariabler, se README.md.
+via biblioteket toshiba-ac. Brukeren logger inn med Toshiba-kontoen sin i appen.
 """
 
 from __future__ import annotations
 
 import ast
 import asyncio
+import base64
 import hashlib
-import hmac
+import json
 import logging
 import os
-import secrets
 import time
 import typing as t
 from contextlib import asynccontextmanager
 from pathlib import Path
 
+from cryptography.fernet import Fernet, InvalidToken
 from fastapi import FastAPI, HTTPException, Request, Response
 from fastapi.responses import FileResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
@@ -33,6 +34,7 @@ from toshiba_ac.device.properties import (
     ToshibaAcSwingMode,
 )
 from toshiba_ac.device_manager import ToshibaAcDeviceManager
+from toshiba_ac.utils.http_api import ToshibaAcHttpApiAuthError
 
 logging.basicConfig(level=logging.INFO, format="%(asctime)s %(levelname)s %(name)s: %(message)s")
 log = logging.getLogger("varmepumpe")
@@ -40,22 +42,23 @@ log = logging.getLogger("varmepumpe")
 STATIC = Path(__file__).parent / "static"
 
 DEMO = os.environ.get("DEMO", "") == "1"
-TOSHIBA_USER = os.environ.get("TOSHIBA_USER", "")
-TOSHIBA_PASS = os.environ.get("TOSHIBA_PASS", "")
-APP_PASSWORD = os.environ.get("APP_PASSWORD", "")
-# Uten SESSION_SECRET utledes nøkkelen fra passordene, så innloggingen overlever omstart
-# og alle logges ut når et passord byttes.
-SESSION_SECRET = (
-    os.environ.get("SESSION_SECRET", "").encode()
-    or hashlib.sha256(f"vp-session\0{APP_PASSWORD}\0{TOSHIBA_PASS}".encode()).digest()
-    if APP_PASSWORD
-    else secrets.token_bytes(32)
-)
 
 COOKIE = "vp_session"
 SESSION_DAYS = 90
 TEMP_RANGE = (17, 30)
 TEMP_RANGE_8C = (5, 13)
+LOGIN_TIMEOUT = 60
+MAX_SESSIONS = 5
+RETRY_WAIT = 60
+
+# Nøkkelen som krypterer innloggingen i nettleseren. Den utledes fra en miljøvariabel slik at
+# innloggingen overlever omstart; uten noen av dem må man logge inn på nytt etter hver omstart.
+_key_source = os.environ.get("SESSION_SECRET") or os.environ.get("APP_PASSWORD")
+FERNET = Fernet(
+    base64.urlsafe_b64encode(hashlib.sha256(b"vp-cookie\0" + _key_source.encode()).digest())
+    if _key_source
+    else Fernet.generate_key()
+)
 
 
 # --------------------------------------------------------------------------
@@ -63,22 +66,18 @@ TEMP_RANGE_8C = (5, 13)
 # --------------------------------------------------------------------------
 
 
-def _sign(expires: int) -> str:
-    return hmac.new(SESSION_SECRET, str(expires).encode(), hashlib.sha256).hexdigest()
+def seal(username: str, password: str) -> str:
+    return FERNET.encrypt(json.dumps({"u": username, "p": password}).encode()).decode()
 
 
-def make_session() -> str:
-    expires = int(time.time()) + SESSION_DAYS * 86400
-    return f"{expires}.{_sign(expires)}"
-
-
-def valid_session(token: str | None) -> bool:
-    if not token or "." not in token:
-        return False
-    expires_s, sig = token.split(".", 1)
-    if not expires_s.isdigit() or int(expires_s) < time.time():
-        return False
-    return hmac.compare_digest(sig, _sign(int(expires_s)))
+def unseal(token: str | None) -> tuple[str, str] | None:
+    if not token:
+        return None
+    try:
+        data = json.loads(FERNET.decrypt(token.encode(), ttl=SESSION_DAYS * 86400))
+        return str(data["u"]), str(data["p"])
+    except (InvalidToken, ValueError, KeyError):
+        return None
 
 
 class LoginThrottle:
@@ -105,11 +104,6 @@ class LoginThrottle:
 
 
 throttle = LoginThrottle()
-
-
-def require_login(request: Request) -> None:
-    if not valid_session(request.cookies.get(COOKIE)):
-        raise HTTPException(401, "Ikke innlogget")
 
 
 # --------------------------------------------------------------------------
@@ -150,49 +144,66 @@ def _demo_device() -> ToshibaAcDevice:
     return device
 
 
-class Hub:
-    def __init__(self) -> None:
+class Account:
+    """Én Toshiba-konto og forbindelsen til den.
+
+    Viktig: Toshiba sperrer kontoen etter noen få feil passord. Derfor gjøres det aldri et nytt
+    innloggingsforsøk automatisk – bare når brukeren selv ber om det.
+    """
+
+    def __init__(self, username: str, password: str) -> None:
+        self.username = username
+        self.password = password
         self.manager: ToshibaAcDeviceManager | None = None
         self.devices: dict[str, ToshibaAcDevice] = {}
         self.error: str | None = None
+        self.auth_failed = False
         self.connecting = False
+        self.last_attempt = 0.0
+        self.last_used = time.time()
         self.task: asyncio.Task[None] | None = None
 
-    async def start(self) -> None:
-        if DEMO:
-            device = _demo_device()
-            self.devices = {device.ac_unique_id: device}
-            log.info("Kjører i demomodus – ingen ekte varmepumpe styres")
-            return
-        if not (TOSHIBA_USER and TOSHIBA_PASS):
-            self.error = "TOSHIBA_USER og TOSHIBA_PASS er ikke satt på serveren."
-            log.error(self.error)
-            return
-        self.connecting = True
-        self.task = asyncio.create_task(self._connect_loop())
+    @property
+    def connected(self) -> bool:
+        return bool(self.devices) and not self.error
 
-    async def _connect_loop(self) -> None:
-        delay = 60
-        while True:
-            try:
-                self.manager = ToshibaAcDeviceManager(TOSHIBA_USER, TOSHIBA_PASS)
-                await self.manager.connect()
-                devices = await self.manager.get_devices()
-                self.devices = {d.ac_unique_id: d for d in devices}
-                self.error = None if devices else "Fant ingen varmepumper på Toshiba-kontoen."
-                self.connecting = False
-                log.info("Koblet til Toshiba, %d enhet(er)", len(devices))
+    def start(self) -> asyncio.Task[None]:
+        """Ett tilkoblingsforsøk. Kalles bare ved innlogging, første forespørsel etter omstart, eller «Prøv igjen»."""
+        if self.connecting and self.task:
+            return self.task
+        self.connecting = True
+        self.error = None
+        self.last_attempt = time.time()
+        self.task = asyncio.create_task(self._connect())
+        return self.task
+
+    async def _connect(self) -> None:
+        try:
+            if DEMO:
+                device = _demo_device()
+                self.devices = {device.ac_unique_id: device}
                 return
-            except asyncio.CancelledError:
-                raise
-            except Exception as e:  # noqa: BLE001 – vi vil prøve igjen uansett feil
-                self.error = f"Får ikke kontakt med Toshiba: {type(e).__name__}: {e}"
-                log.error(self.error)
-                await asyncio.sleep(delay)
-                delay = min(delay * 2, 1800)
+            self.manager = ToshibaAcDeviceManager(self.username, self.password)
+            await self.manager.connect()
+            devices = await self.manager.get_devices()
+            self.devices = {d.ac_unique_id: d for d in devices}
+            self.error = None if devices else "Fant ingen varmepumper på Toshiba-kontoen."
+            log.info("Koblet til Toshiba, %d enhet(er)", len(devices))
+        except ToshibaAcHttpApiAuthError as e:
+            self.auth_failed = True
+            self.error = f"Toshiba godtok ikke brukernavn eller passord. ({e})"
+            rejected[_account_key(self.username, self.password)] = (time.time(), self.error)
+            log.warning("Innlogging hos Toshiba avvist: %s", e)
+        except asyncio.CancelledError:
+            raise
+        except Exception as e:  # noqa: BLE001
+            self.error = f"Får ikke kontakt med Toshiba: {e}"
+            log.error("Tilkobling feilet: %s: %s", type(e).__name__, e)
+        finally:
+            self.connecting = False
 
     async def stop(self) -> None:
-        if self.task:
+        if self.task and not self.task.done():
             self.task.cancel()
         if self.manager:
             try:
@@ -201,7 +212,46 @@ class Hub:
                 log.exception("Feil under nedkobling")
 
 
-hub = Hub()
+accounts: dict[str, Account] = {}
+# Brukernavn/passord som Toshiba har avvist (nøkkel -> tidspunkt og melding). Disse prøves aldri
+# igjen av seg selv; bare innloggingsskjemaet kan prøve dem på nytt, og da tidligst etter RETRY_WAIT.
+rejected: dict[str, tuple[float, str]] = {}
+LOGGED_OUT = {"Set-Cookie": f"{COOKIE}=; Max-Age=0; Path=/; HttpOnly; SameSite=strict"}
+
+
+def _account_key(username: str, password: str) -> str:
+    return hashlib.sha256(f"{username}\0{password}".encode()).hexdigest()
+
+
+async def get_account(username: str, password: str) -> Account:
+    key = _account_key(username, password)
+    account = accounts.get(key)
+    if not account:
+        if len(accounts) >= MAX_SESSIONS:
+            oldest = min(accounts, key=lambda k: accounts[k].last_used)
+            await accounts.pop(oldest).stop()
+        account = accounts[key] = Account(username, password)
+    account.last_used = time.time()
+    return account
+
+
+async def drop_account(account: Account) -> None:
+    accounts.pop(_account_key(account.username, account.password), None)
+    await account.stop()
+
+
+async def require_account(request: Request) -> Account:
+    creds = unseal(request.cookies.get(COOKIE))
+    if not creds:
+        raise HTTPException(401, "Ikke innlogget", headers=LOGGED_OUT)
+    if _account_key(*creds) in rejected:
+        # Passordet er trolig byttet. Ikke prøv det igjen – slett innloggingen og be om en ny.
+        raise HTTPException(401, "Ikke innlogget", headers=LOGGED_OUT)
+    account = await get_account(*creds)
+    if not account.last_attempt:
+        # Serveren har startet på nytt siden sist: koble til én gang med de lagrede opplysningene.
+        account.start()
+    return account
 
 
 def _name(value: t.Any) -> str | None:
@@ -308,44 +358,77 @@ def build_command(device: ToshibaAcDevice, body: dict[str, t.Any]) -> ToshibaAcF
 
 @asynccontextmanager
 async def lifespan(_: FastAPI) -> t.AsyncIterator[None]:
-    if not DEMO and not APP_PASSWORD:
-        log.error("APP_PASSWORD er ikke satt – ingen kan logge inn før den er lagt inn.")
-    await hub.start()
+    if DEMO:
+        log.info("Kjører i demomodus – ingen ekte varmepumpe styres")
     yield
-    await hub.stop()
+    for account in list(accounts.values()):
+        await account.stop()
 
 
 app = FastAPI(lifespan=lifespan, docs_url=None, redoc_url=None, openapi_url=None)
+
+
+def _set_cookie(response: Response, request: Request, value: str) -> None:
+    response.set_cookie(
+        COOKIE,
+        value,
+        max_age=SESSION_DAYS * 86400,
+        httponly=True,
+        samesite="strict",
+        secure=request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https",
+    )
 
 
 @app.post("/api/login")
 async def login(request: Request) -> Response:
     if throttle.locked():
         raise HTTPException(429, "For mange forsøk. Prøv igjen om noen minutter.")
-    if not DEMO and not APP_PASSWORD:
-        raise HTTPException(503, "Appen er ikke satt opp ennå: APP_PASSWORD mangler på serveren.")
     body = await request.json()
+    username = str(body.get("username", "")).strip()
     password = str(body.get("password", ""))
-    expected = APP_PASSWORD if APP_PASSWORD else "demo"
-    if not hmac.compare_digest(password.encode(), expected.encode()):
+    if not username or not password:
+        raise HTTPException(400, "Skriv inn både brukernavn og passord.")
+    if DEMO and password != "demo":
         throttle.fail()
-        await asyncio.sleep(1)
-        raise HTTPException(401, "Feil passord")
+        raise HTTPException(401, "Feil passord (i demomodus er passordet «demo»).")
+
+    key = _account_key(username, password)
+    if key in rejected:
+        when, message = rejected[key]
+        if time.time() - when < RETRY_WAIT:
+            # Samme feil passord rett etterpå: ikke bruk opp et forsøk til hos Toshiba.
+            raise HTTPException(401, message)
+        del rejected[key]
+
+    account = await get_account(username, password)
+    if not account.connected:
+        try:
+            await asyncio.wait_for(asyncio.shield(account.start()), LOGIN_TIMEOUT)
+        except asyncio.TimeoutError:
+            raise HTTPException(504, "Toshiba svarte ikke i tide. Prøv igjen om litt.") from None
+    if account.auth_failed:
+        throttle.fail()
+        message = account.error or "Feil brukernavn eller passord."
+        await drop_account(account)
+        raise HTTPException(401, message)
+    if account.error and not account.devices:
+        message = account.error
+        await drop_account(account)
+        raise HTTPException(502, message)
+
     throttle.ok()
     response = JSONResponse({"ok": True})
-    response.set_cookie(
-        COOKIE,
-        make_session(),
-        max_age=SESSION_DAYS * 86400,
-        httponly=True,
-        samesite="strict",
-        secure=request.url.scheme == "https" or request.headers.get("x-forwarded-proto") == "https",
-    )
+    _set_cookie(response, request, seal(username, password))
     return response
 
 
 @app.post("/api/logout")
-async def logout() -> Response:
+async def logout(request: Request) -> Response:
+    creds = unseal(request.cookies.get(COOKIE))
+    if creds:
+        account = accounts.get(_account_key(*creds))
+        if account:
+            await drop_account(account)
     response = JSONResponse({"ok": True})
     response.delete_cookie(COOKIE)
     return response
@@ -353,21 +436,40 @@ async def logout() -> Response:
 
 @app.get("/api/state")
 async def state(request: Request) -> dict[str, t.Any]:
-    require_login(request)
+    account = await require_account(request)
     return {
         "demo": DEMO,
-        "error": hub.error,
-        "connecting": hub.connecting,
-        "devices": [serialize(d) for d in hub.devices.values()],
+        "error": account.error,
+        "connecting": account.connecting,
+        "can_retry": bool(account.error) and not account.connecting,
+        "devices": [serialize(d) for d in account.devices.values()],
     }
+
+
+@app.post("/api/reconnect")
+async def reconnect(request: Request) -> dict[str, t.Any]:
+    account = await require_account(request)
+    if account.connected or account.connecting:
+        return {"ok": True}
+    wait = int(RETRY_WAIT - (time.time() - account.last_attempt))
+    if wait > 0:
+        raise HTTPException(429, f"Vent {wait} sekunder før du prøver igjen.")
+    if account.manager:
+        await account.stop()
+    account.start()
+    return {"ok": True}
+
+
+def _device(account: Account, device_id: str) -> ToshibaAcDevice:
+    device = account.devices.get(device_id)
+    if not device:
+        raise HTTPException(404, "Fant ikke varmepumpen")
+    return device
 
 
 @app.post("/api/devices/{device_id}")
 async def command(device_id: str, request: Request) -> dict[str, t.Any]:
-    require_login(request)
-    device = hub.devices.get(device_id)
-    if not device:
-        raise HTTPException(404, "Fant ikke varmepumpen")
+    device = _device(await require_account(request), device_id)
     body = await request.json()
     if not isinstance(body, dict) or not body:
         raise HTTPException(400, "Tom kommando")
@@ -383,10 +485,7 @@ async def command(device_id: str, request: Request) -> dict[str, t.Any]:
 
 @app.post("/api/devices/{device_id}/refresh")
 async def refresh(device_id: str, request: Request) -> dict[str, t.Any]:
-    require_login(request)
-    device = hub.devices.get(device_id)
-    if not device:
-        raise HTTPException(404, "Fant ikke varmepumpen")
+    device = _device(await require_account(request), device_id)
     if not DEMO:
         try:
             await device.state_reload()

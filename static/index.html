@@ -54,6 +54,8 @@
     background: #3a1f23; border: 1px solid #6b2f36; color: #ffd5d5;
     padding: 12px 14px; border-radius: 14px; margin-bottom: 12px; font-size: 14px;
   }
+  .retry { display: block; margin-top: 10px; padding: 9px 14px; border-radius: 10px; background: #6b2f36; font-weight: 600; }
+  .login .power:disabled { opacity: .6; }
   .banner.info { background: #1f2c3a; border-color: #2f4a6b; color: #d5e8ff; }
 
   .card { background: var(--card); border-radius: var(--radius); padding: 18px; margin-bottom: 12px; }
@@ -115,9 +117,10 @@
 <main>
   <form class="login" id="login" hidden>
     <h1>Varmepumpe</h1>
-    <p>Skriv inn passordet for å styre varmepumpen.</p>
+    <p>Logg inn med samme brukernavn og passord som i appen «Toshiba Home AC Control».</p>
+    <input id="username" type="text" autocomplete="username" autocapitalize="none" autocorrect="off" spellcheck="false" placeholder="Brukernavn" aria-label="Brukernavn" required>
     <input id="password" type="password" autocomplete="current-password" placeholder="Passord" aria-label="Passord" required>
-    <button class="power" type="submit">Logg inn</button>
+    <button class="power" type="submit" id="login-btn">Logg inn</button>
     <div class="err" id="login-err" role="alert"></div>
   </form>
 
@@ -130,7 +133,8 @@
 
     <div class="banner info" id="demo" hidden>Demomodus – ingen ekte varmepumpe styres.</div>
     <div class="banner info" id="connecting" hidden>Kobler til varmepumpen …</div>
-    <div class="banner" id="error" role="alert" hidden></div>
+    <div class="banner" id="error" role="alert" hidden><span id="error-text"></span>
+      <button class="retry" id="retry" hidden>Prøv igjen</button></div>
 
     <div id="controls" hidden>
       <section class="card hero">
@@ -205,18 +209,35 @@ function showLogin() {
   clearTimeout(pollTimer);
   $("app").hidden = true;
   $("login").hidden = false;
-  $("password").focus();
+  $("username").focus();
+}
+
+function showError(message, canRetry) {
+  $("error-text").textContent = message || "";
+  $("error").hidden = !message;
+  $("retry").hidden = !canRetry;
 }
 
 $("login").addEventListener("submit", async (e) => {
   e.preventDefault();
   $("login-err").textContent = "";
+  // Ett trykk = ett forsøk hos Toshiba, som sperrer kontoen etter noen få feil.
+  $("login-btn").disabled = true;
+  $("login-btn").textContent = "Logger inn …";
   try {
-    await api("/api/login", { password: $("password").value });
+    await api("/api/login", { username: $("username").value, password: $("password").value });
     $("password").value = "";
     $("login").hidden = true;
     poll();
   } catch (err) { $("login-err").textContent = err.message; }
+  $("login-btn").disabled = false;
+  $("login-btn").textContent = "Logg inn";
+});
+
+$("retry").addEventListener("click", async () => {
+  $("retry").hidden = true;
+  try { await api("/api/reconnect", {}); schedule(500); }
+  catch (err) { showError(err.message, true); }
 });
 
 $("logout").addEventListener("click", async () => { await api("/api/logout", {}); showLogin(); });
@@ -294,11 +315,10 @@ async function send(changes) {
   render();
   try {
     await api(`/api/devices/${encodeURIComponent(device.id)}`, changes);
-    $("error").hidden = true;
+    showError("");
   } catch (err) {
     for (const k of Object.keys(changes)) delete pending[k];
-    $("error").textContent = err.message;
-    $("error").hidden = false;
+    showError(err.message, false);
     render();
   }
   schedule(800);
@@ -332,14 +352,15 @@ $("picker").addEventListener("change", (e) => {
 function schedule(ms) { clearTimeout(pollTimer); pollTimer = setTimeout(poll, ms); }
 
 async function poll() {
+  let connecting = false;
   try {
     const data = await api("/api/state");
+    connecting = data.connecting;
     devices = data.devices;
     $("app").hidden = false;
     $("demo").hidden = !data.demo;
     $("connecting").hidden = !(data.connecting && !data.error);
-    if (data.error) { $("error").textContent = data.error; $("error").hidden = false; }
-    else if (!$("error").dataset.sticky) $("error").hidden = true;
+    showError(data.error, data.can_retry);
     lastOk = new Date();
     $("foot").textContent = `Oppdatert ${lastOk.toLocaleTimeString("nb-NO", { hour: "2-digit", minute: "2-digit", second: "2-digit" })}`;
     render();
@@ -347,7 +368,7 @@ async function poll() {
     if (err.message === "Ikke innlogget") return;
     $("foot").textContent = "Ingen kontakt med serveren – prøver igjen …";
   }
-  if (!document.hidden) schedule(Object.keys(pending).length || !devices.length ? 1500 : 5000);
+  if (!document.hidden) schedule(Object.keys(pending).length || connecting ? 1500 : 5000);
 }
 
 document.addEventListener("visibilitychange", () => { if (!document.hidden) poll(); });

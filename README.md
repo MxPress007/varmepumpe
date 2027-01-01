@@ -21,24 +21,25 @@ DEMO=1 .venv/bin/uvicorn app:app --port 8000
 
 ## Kjør mot ekte varmepumpe
 
-Sett miljøvariablene i `.env.example` (aldri legg dem i koden), og start:
-
 ```sh
-TOSHIBA_USER=... TOSHIBA_PASS=... APP_PASSWORD=... .venv/bin/uvicorn app:app --host 0.0.0.0 --port 8000
+SESSION_SECRET=en-lang-tilfeldig-tekst .venv/bin/uvicorn app:app --host 0.0.0.0 --port 8000
 ```
 
+Åpne siden og logg inn med samme brukernavn og passord som i «Toshiba Home AC Control».
+
 For tilgang utenfra må appen ligge på en server med HTTPS. `Dockerfile` og `render.yaml`
-er klare for f.eks. Render: lag tjenesten fra dette repoet og fyll inn de tre variablene.
+er klare for f.eks. Render.
 
 På mobilen: åpne adressen, og velg «Legg til på Hjem-skjerm» for å få den som en app.
 
 ## Sikkerhet
 
-- Alt bak `/api` krever innlogging med `APP_PASSWORD`; ti feil på rad gir fem minutters sperre.
-- Toshiba-passordet ligger bare som miljøvariabel på serveren og sendes aldri til nettleseren.
+- Du logger inn med Toshiba-kontoen. Innloggingen lagres kryptert i en cookie i nettleseren
+  din (kryptert med `SESSION_SECRET`), ikke på serveren.
+- Toshiba sperrer kontoen etter noen få feil passord. Appen gjør derfor aldri et nytt
+  innloggingsforsøk av seg selv – bare når du selv trykker «Logg inn» eller «Prøv igjen».
 - Bruk alltid HTTPS når appen er tilgjengelig fra internett.
 
 ## Begrensninger
 
 - Toshibas API er uoffisielt og kan endres uten varsel.
-- Koblingen mot Toshibas sky er ikke testet mot en ekte varmepumpe ennå – bare i demomodus.
